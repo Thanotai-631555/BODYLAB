@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@theme {
+  --color-lime-accent: #C6FF00;
+  --color-charcoal: #202124;
+  --color-surface: #26272B;
+  --color-surface-elevated: #2C2D32;
+  --color-soft-white: #F5F5F5;
+  --color-mid-gray: #777777;
+  --color-muted-text: #A0A0A5;
+  --color-border-gray: #454545;
+  --color-alert-red: #FF4D4D;
+
+  --font-display: "Big Shoulders Display", "Noto Sans Thai", sans-serif;
+  --font-sans: "Noto Sans Thai", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --bg-canvas: #202124;
+  --bg-surface: #26272B;
+  --bg-surface-elevated: #2C2D32;
+  --text-primary: #F5F5F5;
+  --text-secondary: #A0A0A5;
+  --text-muted: #777777;
+  --accent-lime: #C6FF00;
+  --accent-lime-hover: #D4FF33;
+  --border-subtle: #454545;
+  --border-hairline: #34353A;
+  --color-danger: #FF4D4D;
+  --space-page-x: 1.5rem;
+  --space-page-y: 2rem;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+
+  /* Optical compensation for light text on dark editorial canvas */
+  body {
+    letter-spacing: 0.008em;
+    line-height: 1.6;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent-lime);
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle drafting grid reserved strictly for Pattern Preview canvas */
+.pattern-grid-bg {
+  background-color: #1B1C1F;
+  background-image:
+    linear-gradient(to right, rgba(69, 69, 69, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(69, 69, 69, 0.28) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* A4 Print & PDF Technical Spec Sheet Support */
+.print-only-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #111111 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    background: #FFFFFF !important;
+    color: #111111 !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+  }
+
+  /* Remove app shell layout padding/margins during print */
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+}
+

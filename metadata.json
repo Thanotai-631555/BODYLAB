@@ -1,0 +1,6 @@
+{
+  "name": "BODY LAB",
+  "description": "Body Measurement & Pattern Assistant — ระบบผู้ช่วยบันทึกสัดส่วนร่างกายและเตรียมแพทเทิร์นเบื้องต้น",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

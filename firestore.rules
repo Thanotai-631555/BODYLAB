@@ -1,0 +1,551 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Standalone validation blueprint matching firebase-blueprint.json (no resource/diff calls)
+    function isValidUser(data, userId) {
+      return data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.displayName is string &&
+        data.displayName.size() >= 0 &&
+        data.displayName.size() <= 120 &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.email == request.auth.token.email &&
+        data.unitPreference is string &&
+        data.unitPreference in ['cm', 'inch'] &&
+        data.languagePreference is string &&
+        data.languagePreference in ['th', 'en'] &&
+        data.dateFormatPreference is string &&
+        data.dateFormatPreference in ['BE', 'AD'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasRequiredUserKeys(data) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'email',
+        'unitPreference',
+        'languagePreference',
+        'dateFormatPreference',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'email',
+        'unitPreference',
+        'languagePreference',
+        'dateFormatPreference',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    // Standalone validation blueprint for MeasurementProfile (no resource/diff calls)
+    function isValidProfile(data, userId, profileId) {
+      return data.id is string &&
+        isValidId(data.id) &&
+        data.id == profileId &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == userId &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.category is string &&
+        data.category in ['women', 'men', 'dress_form', 'other'] &&
+        data.note is string &&
+        data.note.size() >= 0 &&
+        data.note.size() <= 500 &&
+        data.hasMeasurements is bool &&
+        data.measurements is map &&
+        data.measurements.size() <= 40 &&
+        (!('lastMeasuredCategory' in data) ||
+          (data.lastMeasuredCategory is string &&
+            data.lastMeasuredCategory in ['top', 'pants', 'skirt'])) &&
+        (!('patternSettings' in data) || isValidPatternSettings(data.patternSettings)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEaseValue(val) {
+      return val is number && val >= 0 && val <= 60;
+    }
+
+    function isValidPatternSettings(ps) {
+      return ps is map &&
+        ps.keys().hasAll(['category', 'fitPreset', 'customEase', 'showSeamAllowance', 'updatedAt']) &&
+        ps.keys().hasOnly(['category', 'fitPreset', 'customEase', 'showSeamAllowance', 'updatedAt']) &&
+        ps.category is string &&
+        ps.category in ['top', 'pants', 'skirt'] &&
+        ps.fitPreset is string &&
+        ps.fitPreset in ['fitted', 'regular', 'oversized', 'custom'] &&
+        ps.customEase is map &&
+        ps.customEase.keys().hasAll(['bust', 'waist', 'hip']) &&
+        ps.customEase.keys().hasOnly(['bust', 'waist', 'hip']) &&
+        isValidEaseValue(ps.customEase.bust) &&
+        isValidEaseValue(ps.customEase.waist) &&
+        isValidEaseValue(ps.customEase.hip) &&
+        ps.showSeamAllowance is bool &&
+        ps.updatedAt is timestamp;
+    }
+
+    function hasRequiredProfileKeys(data) {
+      return data.keys().hasAll([
+        'id',
+        'ownerUid',
+        'name',
+        'category',
+        'note',
+        'hasMeasurements',
+        'measurements',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id',
+        'ownerUid',
+        'name',
+        'category',
+        'note',
+        'hasMeasurements',
+        'measurements',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated, Owner-Only) ---
+    match /users/{userId} {
+      // Single-document read strictly limited to verified owner
+      allow get: if isValidId(userId) && isOwner(userId);
+
+      // Listing explicitly denied to prevent PII enumeration
+      allow list: if false;
+
+      // Create: auth -> static validation -> ownership & temporal integrity
+      allow create: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(userId) &&
+        hasRequiredUserKeys(incoming()) &&
+        isValidUser(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Update: action-based with validation blueprint wrapping entire block
+      allow update: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUser(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'unitPreference',
+            'languagePreference',
+            'dateFormatPreference',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'email',
+            'updatedAt'
+          ])
+        );
+
+      // Delete: strictly verified owner
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // --- Sub-collection: /users/{userId}/profiles/{profileId} ---
+      match /profiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+
+        // Enforce ownerUid on query results as well as bound parent path wildcard
+        allow list: if isValidId(userId) &&
+          isOwner(userId) &&
+          existing().ownerUid == request.auth.uid;
+
+        // Create: auth -> static validation -> ownership & master gate (parent exists)
+        allow create: if isSignedIn() &&
+          isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(profileId) &&
+          isOwner(userId) &&
+          hasRequiredProfileKeys(incoming()) &&
+          isValidProfile(incoming(), userId, profileId) &&
+          incoming().hasMeasurements == false &&
+          incoming().measurements.size() == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        // Update: action-based (metadata edit OR Module 4 measurement save)
+        allow update: if isSignedIn() &&
+          isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(profileId) &&
+          isOwner(userId) &&
+          isValidProfile(incoming(), userId, profileId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'category',
+              'note',
+              'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'measurements',
+              'hasMeasurements',
+              'lastMeasuredCategory',
+              'updatedAt'
+            ]) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'patternSettings',
+                'updatedAt'
+              ]) &&
+              incoming().patternSettings.updatedAt == request.time
+            )
+          );
+
+        // Delete: strictly verified owner
+        allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+      }
+    }
+
+    // --- Collection: /shared_patterns/{shareId} (Controlled Public Read-Only Snapshot) ---
+    function isValidShareEase(ce) {
+      return ce is map &&
+        ce.keys().hasAll(['bust', 'waist', 'hip']) &&
+        ce.keys().hasOnly(['bust', 'waist', 'hip']) &&
+        isValidEaseValue(ce.bust) &&
+        isValidEaseValue(ce.waist) &&
+        isValidEaseValue(ce.hip);
+    }
+
+    function hasRequiredShareKeys(data) {
+      return data.keys().hasAll([
+        'shareId',
+        'ownerUid',
+        'profileId',
+        'profileName',
+        'category',
+        'fitPreset',
+        'measurements',
+        'customEase',
+        'showSeamAllowance',
+        'expiresAt',
+        'revoked',
+        'createdAt'
+      ]) && data.keys().hasOnly([
+        'shareId',
+        'ownerUid',
+        'profileId',
+        'profileName',
+        'category',
+        'fitPreset',
+        'measurements',
+        'customEase',
+        'showSeamAllowance',
+        'expiresAt',
+        'revoked',
+        'createdAt'
+      ]);
+    }
+
+    function isValidSharedPattern(data, shareId) {
+      return data.shareId is string &&
+        isValidId(data.shareId) &&
+        data.shareId.size() >= 16 &&
+        data.shareId == shareId &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        data.profileId is string &&
+        isValidId(data.profileId) &&
+        data.profileName is string &&
+        data.profileName.size() >= 1 &&
+        data.profileName.size() <= 100 &&
+        data.category is string &&
+        data.category in ['top', 'pants', 'skirt'] &&
+        data.fitPreset is string &&
+        data.fitPreset in ['fitted', 'regular', 'oversized', 'custom'] &&
+        data.measurements is map &&
+        data.measurements.size() <= 40 &&
+        isValidShareEase(data.customEase) &&
+        data.showSeamAllowance is bool &&
+        (data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.revoked is bool &&
+        data.createdAt is timestamp;
+    }
+
+    match /shared_patterns/{shareId} {
+      // Single-doc public read ONLY via unguessable ID when unrevoked and unexpired
+      allow get: if isValidId(shareId) &&
+        existing().revoked == false &&
+        (existing().expiresAt == null || existing().expiresAt > request.time);
+
+      // Listing strictly limited to authenticated owner (no public scraping)
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+
+      // Create: verified owner, unrevoked, server timestamp, future or null expiration
+      allow create: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(shareId) &&
+        shareId.size() >= 16 &&
+        hasRequiredShareKeys(incoming()) &&
+        isValidSharedPattern(incoming(), shareId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time &&
+        (incoming().expiresAt == null || incoming().expiresAt > request.time);
+
+      // Update: owner may only toggle revoked status
+      allow update: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(shareId) &&
+        existing().ownerUid == request.auth.uid &&
+        isValidSharedPattern(incoming(), shareId) &&
+        incoming().shareId == existing().shareId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['revoked']);
+
+      // Delete: owner-only immediate revocation and Spark storage cleanup
+      allow delete: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(shareId) &&
+        existing().ownerUid == request.auth.uid;
+    }
+
+    // --- Collection: /submissions/{submissionId} (Student-Teacher Review Snapshots) ---
+    function isValidYardageSummary(ys) {
+      return ys is map &&
+        ys.keys().hasAll(['fabricWidthCm', 'directional', 'meters', 'yards']) &&
+        ys.keys().hasOnly(['fabricWidthCm', 'directional', 'meters', 'yards']) &&
+        ys.fabricWidthCm is number &&
+        ys.fabricWidthCm >= 50 &&
+        ys.fabricWidthCm <= 300 &&
+        ys.directional is bool &&
+        ys.meters is number &&
+        ys.meters > 0 &&
+        ys.meters <= 50 &&
+        ys.yards is number &&
+        ys.yards > 0 &&
+        ys.yards <= 60;
+    }
+
+    function hasRequiredSubmissionKeys(data) {
+      return data.keys().hasAll([
+        'submissionId',
+        'studentUid',
+        'studentLabel',
+        'courseTitle',
+        'profileId',
+        'profileName',
+        'category',
+        'fitPreset',
+        'measurements',
+        'customEase',
+        'showSeamAllowance',
+        'yardageSummary',
+        'studentNote',
+        'status',
+        'instructorUid',
+        'instructorName',
+        'instructorFeedback',
+        'reviewedAt',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'submissionId',
+        'studentUid',
+        'studentLabel',
+        'courseTitle',
+        'profileId',
+        'profileName',
+        'category',
+        'fitPreset',
+        'measurements',
+        'customEase',
+        'showSeamAllowance',
+        'yardageSummary',
+        'studentNote',
+        'status',
+        'instructorUid',
+        'instructorName',
+        'instructorFeedback',
+        'reviewedAt',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidSubmission(data, submissionId) {
+      return data.submissionId is string &&
+        isValidId(data.submissionId) &&
+        data.submissionId.size() >= 16 &&
+        data.submissionId == submissionId &&
+        data.studentUid is string &&
+        isValidId(data.studentUid) &&
+        data.studentLabel is string &&
+        data.studentLabel.size() >= 1 &&
+        data.studentLabel.size() <= 100 &&
+        data.courseTitle is string &&
+        data.courseTitle.size() >= 1 &&
+        data.courseTitle.size() <= 120 &&
+        data.profileId is string &&
+        isValidId(data.profileId) &&
+        data.profileName is string &&
+        data.profileName.size() >= 1 &&
+        data.profileName.size() <= 100 &&
+        data.category is string &&
+        data.category in ['top', 'pants', 'skirt'] &&
+        data.fitPreset is string &&
+        data.fitPreset in ['fitted', 'regular', 'oversized', 'custom'] &&
+        data.measurements is map &&
+        data.measurements.size() <= 40 &&
+        isValidShareEase(data.customEase) &&
+        data.showSeamAllowance is bool &&
+        isValidYardageSummary(data.yardageSummary) &&
+        data.studentNote is string &&
+        data.studentNote.size() >= 0 &&
+        data.studentNote.size() <= 500 &&
+        data.status is string &&
+        data.status in ['pending', 'approved', 'revision_requested'] &&
+        (data.instructorUid == null || (data.instructorUid is string && isValidId(data.instructorUid))) &&
+        (data.instructorName == null || (data.instructorName is string && data.instructorName.size() >= 1 && data.instructorName.size() <= 100)) &&
+        data.instructorFeedback is string &&
+        data.instructorFeedback.size() >= 0 &&
+        data.instructorFeedback.size() <= 1000 &&
+        (data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /submissions/{submissionId} {
+      // Any verified user holding the unguessable submissionId may open the review snapshot
+      allow get: if isVerifiedUser() &&
+        isValidId(submissionId) &&
+        submissionId.size() >= 16;
+
+      // Listing strictly limited to the submitting student or assigned reviewing instructor
+      allow list: if isVerifiedUser() &&
+        (existing().studentUid == request.auth.uid || existing().instructorUid == request.auth.uid);
+
+      // Create: verified student submits initial pending snapshot with empty review fields
+      allow create: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(submissionId) &&
+        submissionId.size() >= 16 &&
+        hasRequiredSubmissionKeys(incoming()) &&
+        isValidSubmission(incoming(), submissionId) &&
+        incoming().studentUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().instructorUid == null &&
+        incoming().instructorName == null &&
+        incoming().instructorFeedback == '' &&
+        incoming().reviewedAt == null &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Update: immutable snapshot fields; strictly split student note edit vs instructor review (no self-approval)
+      allow update: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(submissionId) &&
+        submissionId.size() >= 16 &&
+        isValidSubmission(incoming(), submissionId) &&
+        incoming().submissionId == existing().submissionId &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().profileId == existing().profileId &&
+        incoming().profileName == existing().profileName &&
+        incoming().category == existing().category &&
+        incoming().fitPreset == existing().fitPreset &&
+        incoming().measurements == existing().measurements &&
+        incoming().customEase == existing().customEase &&
+        incoming().showSeamAllowance == existing().showSeamAllowance &&
+        incoming().yardageSummary == existing().yardageSummary &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().studentUid == request.auth.uid &&
+            existing().status != 'approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'studentNote',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().studentUid != request.auth.uid &&
+            (existing().instructorUid == null || existing().instructorUid == request.auth.uid) &&
+            incoming().instructorUid == request.auth.uid &&
+            incoming().instructorName is string &&
+            incoming().instructorName.size() >= 1 &&
+            incoming().status in ['approved', 'revision_requested'] &&
+            incoming().reviewedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'instructorUid',
+              'instructorName',
+              'instructorFeedback',
+              'reviewedAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      // Delete: student may withdraw only unapproved submissions
+      allow delete: if isSignedIn() &&
+        isVerifiedUser() &&
+        isValidId(submissionId) &&
+        submissionId.size() >= 16 &&
+        existing().studentUid == request.auth.uid &&
+        existing().status != 'approved';
+    }
+  }
+}
